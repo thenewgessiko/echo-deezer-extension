@@ -18,6 +18,9 @@ import dev.brahmkshatriya.echo.extension.api.DeezerSearch
 import dev.brahmkshatriya.echo.extension.api.DeezerShow
 import dev.brahmkshatriya.echo.extension.api.DeezerTrack
 import dev.brahmkshatriya.echo.extension.api.DeezerUtil
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Stage
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Outcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -106,6 +109,7 @@ class DeezerApi(private val session: DeezerSession) {
             ?.getString("proxy")
             .takeIf { !it.isNullOrEmpty() }
         return OkHttpClient.Builder().apply {
+            eventListenerFactory { call -> session.diagnosticListener(call) }
             if (useProxy && configuredProxy != null) {
                 val proxy = if (login && configuredProxy != "uk2.proxy.murglar.app") "uk1.proxy.murglar.app" else configuredProxy
                 sslSocketFactory(createTrustAllSslSocketFactory(), createTrustAllTrustManager())
@@ -194,9 +198,10 @@ class DeezerApi(private val session: DeezerSession) {
 
         val clientB = if (np) clientNP else client
 
-        clientB.newCall(request).await().use { response ->
-            val result = response.body.source().let {
-                decodeJsonStream(it.inputStream())
+        val tagged = request.newBuilder().tag(Stage::class.java, DeezerDiagnosticStages.forMethod(method)).build()
+        clientB.newCall(tagged).await().use { response ->
+            val result = session.observe(Stage.GATEWAY_RESPONSE, DeezerDiagnosticStages::responseOutcome) {
+                response.body.source().let { decodeJsonStream(it.inputStream()) }
             }
             if (!response.isSuccessful) throw Exception("API call failed with status ${response.code}: $result")
 
@@ -211,13 +216,17 @@ class DeezerApi(private val session: DeezerSession) {
             when(result["error"]) {
                 is JsonObject -> {
                     if (result["error"]?.asObject()?.str("VALID_TOKEN_REQUIRED")?.contains("Invalid CSRF token") == true) {
+                        session.note(Stage.AUTH_EXPIRED, Outcome.ERROR)
                         if (email.isEmpty() && pass.isEmpty()) {
                             session.isArlExpired(true)
                             throw Exception("Please re-login (Best use User + Pass method)")
                         } else {
                             session.isArlExpired(false)
-                            val userList = DeezerExtension().onLogin("userPass", mapOf(Pair("email", email), Pair("pass", pass)))
-                            DeezerExtension().setLoginUser(userList.first())
+                            session.note(Stage.AUTH_RETRY)
+                            session.observe(Stage.AUTH_RECOVERY) {
+                                val userList = DeezerExtension().onLogin("userPass", mapOf(Pair("email", email), Pair("pass", pass)))
+                                DeezerExtension().setLoginUser(userList.first())
+                            }
                             return@withContext callApi(method, paramsBuilder, gatewayInput)
                         }
                     }
@@ -240,9 +249,10 @@ class DeezerApi(private val session: DeezerSession) {
             .headers(staticAppHeaders)
             .build()
 
-        clientNP.newCall(request).await().use { response ->
-            response.body.source().let {
-                decodeJsonStream(it.inputStream())
+        val tagged = request.newBuilder().tag(Stage::class.java, DeezerDiagnosticStages.forMethod(method)).build()
+        clientNP.newCall(tagged).await().use { response ->
+            session.observe(Stage.APP_RESPONSE, DeezerDiagnosticStages::responseOutcome) {
+                response.body.source().let { decodeJsonStream(it.inputStream()) }
             }
         }
     }
@@ -279,28 +289,33 @@ class DeezerApi(private val session: DeezerSession) {
 
     suspend fun getArlByEmail(mail: String, password: String, remainingAttempts: Int = 3) {
         try {
-            // Get SID
-            getSid()
+            session.observe(Stage.AUTH_ATTEMPT) {
+                // Get SID
+                getSid()
 
-            val md5Password = md5(password)
+                val md5Password = md5(password)
 
-            val params = mapOf(
-                "app_id" to CLIENT_ID,
-                "login" to mail,
-                "password" to md5Password,
-                "hash" to md5(CLIENT_ID + mail + md5Password + CLIENT_SECRET)
-            )
+                val params = mapOf(
+                    "app_id" to CLIENT_ID,
+                    "login" to mail,
+                    "password" to md5Password,
+                    "hash" to md5(CLIENT_ID + mail + md5Password + CLIENT_SECRET)
+                )
 
-            // Get access token
-            val responseJson = getToken(params, sid)
-            val apiResponse = decodeJson(responseJson)
-            session.updateCredentials(token = apiResponse.asObject().str("access_token")!!)
+                // Get access token
+                val responseJson = getToken(params, sid)
+                val apiResponse = decodeJson(responseJson)
+                session.updateCredentials(token = apiResponse.asObject().str("access_token")!!)
 
-            // Get ARL
-            val arlObject = callApi("user.getArl")
-            session.updateCredentials(arl = arlObject.str("results")!!)
+                // Get ARL
+                val arlObject = callApi("user.getArl")
+                session.updateCredentials(arl = arlObject.str("results")!!)
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (remainingAttempts > 1) {
+                session.note(Stage.AUTH_RETRY)
                 getArlByEmail(mail, password, remainingAttempts - 1)
             } else {
                 throw e
@@ -331,7 +346,7 @@ class DeezerApi(private val session: DeezerSession) {
             )
             .build()
 
-        clientLog.newCall(request).await().use { response ->
+        clientLog.newCall(request.newBuilder().tag(Stage::class.java, Stage.AUTH_TOKEN).build()).await().use { response ->
             if (!response.isSuccessful) throw Exception("Unexpected code $response")
             return response.body.string()
         }
@@ -344,10 +359,11 @@ class DeezerApi(private val session: DeezerSession) {
             .get()
             .build()
 
-        val response = clientLog.newCall(request).await()
-        response.headers.forEach {
-            if (it.second.startsWith("sid=")) {
-                session.updateCredentials(sid = it.second.substringAfter("sid=").substringBefore(";"))
+        clientLog.newCall(request.newBuilder().tag(Stage::class.java, Stage.AUTH_SID).build()).await().use { response ->
+            response.headers.forEach {
+                if (it.second.startsWith("sid=")) {
+                    session.updateCredentials(sid = it.second.substringAfter("sid=").substringBefore(";"))
+                }
             }
         }
     }
@@ -477,8 +493,11 @@ class DeezerApi(private val session: DeezerSession) {
 
     suspend fun lyrics(id: String): JsonObject {
         val request = Request.Builder().url("$AUTH?jo=p&rto=c&i=c").build()
-        val response = clientNP.newCall(request).await()
-        val jsonObject = decodeJson(response.body.string())
+        val jsonObject = clientNP.newCall(request.newBuilder().tag(Stage::class.java, Stage.LYRICS_AUTH).build()).await().use { response ->
+            session.observe(Stage.LYRICS_RESPONSE, DeezerDiagnosticStages::responseOutcome) {
+                decodeJson(response.body.string())
+            }
+        }
 
         val jwt = jsonObject.str("jwt")
         val params = encodeJson {
@@ -493,8 +512,11 @@ class DeezerApi(private val session: DeezerSession) {
             .post(params.toRequestBody())
             .headers(Headers.headersOf("Authorization", "Bearer $jwt", "Content-Type", "application/json"))
             .build()
-        val pipeResponse = clientNP.newCall(pipeRequest).await()
-        return decodeJson(pipeResponse.body.string())
+        return clientNP.newCall(pipeRequest.newBuilder().tag(Stage::class.java, Stage.LYRICS).build()).await().use { response ->
+            session.observe(Stage.LYRICS_RESPONSE, DeezerDiagnosticStages::responseOutcome) {
+                decodeJson(response.body.string())
+            }
+        }
     }
 
     //<============= Util =============>
@@ -507,11 +529,11 @@ class DeezerApi(private val session: DeezerSession) {
 
     @OptIn(ExperimentalSerializationApi::class)
     private suspend fun decodeJsonStream(stream: InputStream) = withContext(Dispatchers.Default) {
-        json.decodeFromStream<JsonObject>(stream)
+        session.observe(Stage.JSON_DECODE) { json.decodeFromStream<JsonObject>(stream) }
     }
 
     suspend fun decodeJson(raw: String): JsonObject = withContext(Dispatchers.IO) {
-        json.decodeFromString<JsonObject>(raw)
+        session.observe(Stage.JSON_DECODE) { json.decodeFromString<JsonObject>(raw) }
     }
 
     suspend fun encodeJson(raw: JsonObjectBuilder.() -> Unit = {}): String = withContext(Dispatchers.IO) {

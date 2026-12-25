@@ -18,6 +18,8 @@ dependencies {
     val libVersion: String by project
     compileOnly("dev.brahmkshatriya.echo:common:$libVersion")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("dev.brahmkshatriya.echo:common:$libVersion")
 }
 
 val extType: String by project
@@ -34,10 +36,9 @@ val extAuthorUrl: String? by project
 val extRepoUrl: String? by project
 val extUpdateUrl: String? by project
 
-val gitHash = execute("git", "rev-parse", "HEAD").take(7)
 val gitCount = execute("git", "rev-list", "--count", "HEAD").toInt()
 val verCode = gitCount
-val verName = "v$gitHash"
+val verName = project.property("extVersionName") as String
 
 publishing {
     publications {

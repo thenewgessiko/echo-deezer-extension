@@ -2,11 +2,46 @@ package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.common.settings.Settings
 import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
+import okhttp3.EventListener
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Stage
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Outcome
 
 class DeezerSession(
-    var settings: Settings? = null,
+    @Volatile var settings: Settings? = null,
     @Volatile var arlExpired: Boolean = false
 ) {
+
+    internal val diagnostics = DeezerDiagnostics()
+
+    internal fun syncDiagnostics(): Boolean {
+        val enabled = settings?.getBoolean("deezer_diagnostics") == true
+        diagnostics.configure(enabled)
+        return enabled
+    }
+
+    internal fun diagnosticListener(call: Call): EventListener {
+        syncDiagnostics()
+        val stage = call.request().tag(Stage::class.java) ?: Stage.OTHER_HTTP
+        val ticket = diagnostics.begin(stage, http = true) ?: return EventListener.NONE
+        return DeezerHttpDiagnostics(diagnostics, ticket)
+    }
+
+    internal inline fun <T> observe(
+        stage: Stage,
+        classify: (T) -> Outcome = { value ->
+            if (value == null || (value is Collection<*> && value.isEmpty())) Outcome.EMPTY else Outcome.OK
+        },
+        block: () -> T
+    ): T {
+        syncDiagnostics()
+        return diagnostics.observe(stage, classify, block)
+    }
+
+    internal fun note(stage: Stage, outcome: Outcome = Outcome.OK) {
+        syncDiagnostics()
+        diagnostics.note(stage, outcome)
+    }
 
     data class DeezerCredentials(
         val arl: String,

@@ -1,67 +1,40 @@
-[![Latest Version](https://img.shields.io/github/v/release/LuftVerbot/echo-deezer-extension?color=blue)](https://github.com/LuftVerbot/echo-deezer-extension/releases/latest)
-# Deezer Extension for Echo
+[![Latest Version](https://img.shields.io/github/v/release/thenewgessiko/echo-deezer-extension?color=blue)](https://github.com/thenewgessiko/echo-deezer-extension/releases/latest)
 
-This is an extension for the Extension based Music Player [Echo](https://github.com/brahmkshatriya/echo). It aims to implement a seamless Deezer experience without needing a premium account.
+# Echo Deezer Extension
 
-## Features
+Deezer provider for [Echo](https://github.com/brahmkshatriya/echo), maintained by **[TheNewGessiko](https://github.com/thenewgessiko)**.
 
-- **High-Quality Audio Support**: FLAC, 320kbps, or 128kbps without a premium account(May sometimes be unstable, due to accounts on the server).
-- **Multiple Login Options**: Choose from three different ways to sign in.
-- **Personal Library Access**: Access your Deezer library directly within Echo.
-- **Diverse Radio Options**: Explore various radio features, including Flow and more.
+## Stable — v1.0.0
 
-## Screenshots
+- Opt-in **Developer → Diagnostic Mode (DEV)**, disabled by default.
+- HTTP status codes, latency, HTTP exchanges, retries/redirects, network errors and cancellations.
+- Gateway response errors, authentication attempts, recoveries and operation counters.
+- Monitoring of Home, search, library, metadata, lyrics and stream resolution.
+- Up to 200 recent diagnostic events, with no URLs, credentials, account identifiers, raw payloads or raw exception messages in the report.
+- Copy a fresh report or export a TXT in `Downloads/Deezer-Diagnostics` (Android 10+).
+- Reset diagnostics or disable the switch to end the current diagnostic session.
+- Italian and English diagnostic labels.
 
-<div align="center" style="text-align: center;">
-  <table>
-    <tr>
-      <td align="center" width="260px">
-        <img src="https://github.com/user-attachments/assets/58df2ca3-0bce-4ed8-96c6-fc6efc2ee9c6" alt="Home Screen" width="250"/><br>
-        🎵 Home Screen<br>
-        <span>All your music essentials in one place.</span>
-      </td>
-      <td align="center" width="260px">
-        <img src="https://github.com/user-attachments/assets/684c0492-807f-4886-811d-0cdd9dd2d513" alt="Search & Discover" width="250"/><br>
-        🔍 Search & Discover<br>
-        <span>Find and explore music just like on Deezer.</span>
-      </td>
-      <td align="center" width="260px">
-        <img src="https://github.com/user-attachments/assets/63b55a3b-725d-4f7e-b28f-99a9bd873345" alt="Your Deezer Library" width="250"/><br>
-        ❤️ Your Deezer Library<br>
-        <span>Access and manage your favorite tracks within Echo.</span>
-      </td>
-    </tr>
-  </table>
-</div>
+The extension ID is preserved. Diagnostic mode adds no network requests and does not change the existing playback or metadata provider.
 
 ## Installation
 
-Ensure you have Echo installed on your device before proceeding. Currently it's only possible to get it from [Discord](https://discord.gg/J3WvbBUU8Z).
+Download the EAPK from the [latest stable release](https://github.com/thenewgessiko/echo-deezer-extension/releases/latest) and open it in Echo.
 
-1. **Download the Extension**:
-   - Visit the [latest release page](https://github.com/LuftVerbot/echo-deezer-extension/releases/latest).
-   - Download the latest `.eapk` file of the Deezer Extension.
+Extension updates are provided through this repository.
 
-2. **Install the Extension**:
-   - Open the downloaded `.eapk` file.
-   - When prompted, select **Echo** as the application to install the extension.
-   - Follow the on-screen instructions to complete the installation.
+## Build and release
 
-3. **Launch Echo**:
-   - Open the Echo app.
-   - The Deezer Extension is now installed and ready to use.
+- `dev`: test preview builds, downloadable EAPK artifacts in Actions.
+- `main`: stable EAPK artifacts are built on push or manual workflow dispatch.
+- Both workflows run JVM diagnostic regression tests before building.
+- Releases are published manually. No workflow creates or deletes GitHub releases.
 
-## FAQ
+Requires JDK 17 and Android SDK 36. Run `./gradlew :ext:test :app:assembleDebug` to test and build locally.
 
-### Why?
+## Credits
 
-> *"I always wanted to create a successor of Freezer that could follow its footsteps, and Echo gave me a good opportunity to start with it."*
-
-### How is FLAC/320 possible without a Premium Account?
-
-> *"Well, I host a server that gives back the premium songs. It was created by [@uhwot](https://github.com/uhwot), and I simply stumbled upon it while doing research about stuff for Deezer.*"
-
-## Acknowledgements
-
-- **[Echo](https://github.com/brahmkshatriya/echo)**: Created by [@brahmkshatriya](https://github.com/brahmkshatriya).
-- **[dzmedia](https://uhwotgit.fly.dev/uhwot/dzmedia)**: Created by [@uhwot](https://github.com/uhwot).
+- Original extension: [LuftVerbot](https://github.com/LuftVerbot/echo-deezer-extension).
+- Echo: [brahmkshatriya](https://github.com/brahmkshatriya/echo).
+- [dzmedia](https://uhwotgit.fly.dev/uhwot/dzmedia): uhwot.
+- See the [license](LICENSE.md).
