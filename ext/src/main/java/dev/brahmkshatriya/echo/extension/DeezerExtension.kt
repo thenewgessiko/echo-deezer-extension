@@ -34,7 +34,13 @@ import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.common.models.TrackDetails
 import dev.brahmkshatriya.echo.common.models.User
+import dev.brahmkshatriya.echo.common.providers.GlobalSettingsProvider
 import dev.brahmkshatriya.echo.common.settings.Setting
+import dev.brahmkshatriya.echo.common.settings.SettingOnClick
+import dev.brahmkshatriya.echo.common.settings.SettingTextInput
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Stage
+import dev.brahmkshatriya.echo.extension.DeezerDiagnostics.Outcome
+import java.util.Locale
 import dev.brahmkshatriya.echo.common.settings.SettingCategory
 import dev.brahmkshatriya.echo.common.settings.SettingList
 import dev.brahmkshatriya.echo.common.settings.SettingSlider
@@ -60,16 +66,72 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 
-class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
+open class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     SearchFeedClient, QuickSearchClient,AlbumClient, ArtistClient, FollowClient, PlaylistClient, LyricsClient, ShareClient,
     TrackerClient, LoginClient.WebView, LoginClient.CustomInput,
-    LibraryFeedClient, PlaylistEditClient, SaveClient {
+    LibraryFeedClient, PlaylistEditClient, SaveClient, GlobalSettingsProvider {
 
     private val session by lazy { DeezerSession.getInstance() }
     private val api by lazy { DeezerApi(session) }
     private val parser by lazy { DeezerParser(session) }
 
+    private var globalSettings: Settings? = null
+    @Volatile private var diagnosticStatus: String? = null
+
+    override fun setGlobalSettings(globalSettings: Settings) {
+        this.globalSettings = globalSettings
+    }
+
+    protected fun hostDiagnosticLocale(): Locale? =
+        globalSettings?.getString("echo.l10n.locale")?.takeIf { it.isNotBlank() }
+            ?.let(Locale::forLanguageTag)?.takeIf { it.language.isNotBlank() }
+
+    protected open fun diagnosticLocale(): Locale = hostDiagnosticLocale() ?: Locale.getDefault()
+    protected open suspend fun copyDiagnosticReport(report: String): Boolean = false
+    protected open suspend fun exportDiagnosticReport(report: String): String? = null
+
+    private fun diagnosticReport(): String {
+        val userId = session.credentials.userId
+        return session.diagnostics.report(userId.isNotBlank() && userId != "0",
+            diagnosticLocale(), session.arlExpired)
+    }
+
+    private suspend fun diagnosticAction(export: Boolean) {
+        if (!session.syncDiagnostics()) return
+        val snapshot = diagnosticReport()
+        if (snapshot.isBlank()) return
+        val labels = DeezerDiagnosticLabels(diagnosticLocale())
+        session.settings?.putString("deezer_diagnostic_report", snapshot)
+        diagnosticStatus = if (export) {
+            val path = exportDiagnosticReport(snapshot)
+            if (path == null) labels.exportFailed else "${labels.exported} $path"
+        } else if (copyDiagnosticReport(snapshot)) labels.copied else labels.copyFailed
+    }
+
     override suspend fun getSettingItems(): List<Setting> {
+        val enabled = session.syncDiagnostics()
+        val labels = DeezerDiagnosticLabels(diagnosticLocale())
+        val developer = mutableListOf<Setting>(
+            SettingSwitch(labels.mode, "deezer_diagnostics", labels.help, false)
+        )
+        if (enabled) {
+            val snapshot = diagnosticReport()
+            session.settings?.putString("deezer_diagnostic_report", snapshot)
+            developer.add(SettingTextInput(labels.report, "deezer_diagnostic_report",
+                diagnosticStatus ?: labels.reportHelp, snapshot))
+            developer.add(SettingOnClick(labels.copy, "deezer_copy_report", labels.copyHelp) { diagnosticAction(false) })
+            developer.add(SettingOnClick(labels.export, "deezer_export_report", labels.exportHelp) { diagnosticAction(true) })
+            developer.add(SettingOnClick(labels.reset, "deezer_reset_report", labels.resetHelp) {
+                if (session.syncDiagnostics()) {
+                    session.diagnostics.reset()
+                    session.settings?.putString("deezer_diagnostic_report", diagnosticReport())
+                    diagnosticStatus = labels.resetDone
+                }
+            })
+        } else {
+            diagnosticStatus = null
+            session.settings?.putString("deezer_diagnostic_report", "")
+        }
         return listOf(
             SettingList(
                 "Use Proxy",
@@ -147,12 +209,14 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
                         0
                     )
                 )
-            )
+            ),
+            SettingCategory(labels.developer, "deezer_developer", developer)
         )
     }
 
     override fun setSettings(settings: Settings) {
         session.settings = settings
+        session.syncDiagnostics()
     }
 
     override suspend fun onExtensionSelected() {
@@ -163,13 +227,13 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     private val deezerHomeFeedClient by lazy { DeezerHomeFeedClient(this, api, parser) }
 
-    override suspend fun loadHomeFeed(): Feed<Shelf> = deezerHomeFeedClient.loadHomeFeed(shelf)
+    override suspend fun loadHomeFeed(): Feed<Shelf> = session.observe(Stage.HOME_LOAD) { deezerHomeFeedClient.loadHomeFeed(shelf) }
 
     //<============= Library =============>
 
     private val deezerLibraryClient by lazy { DeezerLibraryClient(this, api, parser) }
 
-    override suspend fun loadLibraryFeed(): Feed<Shelf> = deezerLibraryClient.loadLibraryFeed()
+    override suspend fun loadLibraryFeed(): Feed<Shelf> = session.observe(Stage.LIBRARY_LOAD) { deezerLibraryClient.loadLibraryFeed() }
 
     override suspend fun addTracksToPlaylist(
         playlist: Playlist,
@@ -350,11 +414,11 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     private val deezerSearchClient by lazy { DeezerSearchClient(this, api, history, parser) }
 
-    override suspend fun quickSearch(query: String): List<QuickSearchItem.Query> = deezerSearchClient.quickSearch(query)
+    override suspend fun quickSearch(query: String): List<QuickSearchItem.Query> = session.observe(Stage.SEARCH_LOAD) { deezerSearchClient.quickSearch(query) }
 
     override suspend fun deleteQuickSearch(item: QuickSearchItem) = api.deleteSearchHistory()
 
-    override suspend fun loadSearchFeed(query: String): Feed<Shelf> = deezerSearchClient.loadSearchFeed(query, shelf)
+    override suspend fun loadSearchFeed(query: String): Feed<Shelf> = session.observe(Stage.SEARCH_LOAD) { deezerSearchClient.loadSearchFeed(query, shelf) }
 
     suspend fun channelFeed(target: String): List<Shelf> {
         val jsonObject = api.page(target.substringAfter("/"))
@@ -380,9 +444,9 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     private val deezerTrackClient by lazy { DeezerTrackClient(this, api, parser) }
 
-    override suspend fun loadStreamableMedia(streamable: Streamable, isDownload: Boolean): Streamable.Media = deezerTrackClient.loadStreamableMedia(streamable)
+    override suspend fun loadStreamableMedia(streamable: Streamable, isDownload: Boolean): Streamable.Media = session.observe(Stage.STREAM_RESOLVE) { deezerTrackClient.loadStreamableMedia(streamable) }
 
-    override suspend fun loadTrack(track: Track, isDownload: Boolean): Track = deezerTrackClient.loadTrack(track)
+    override suspend fun loadTrack(track: Track, isDownload: Boolean): Track = session.observe(Stage.TRACK_LOAD) { deezerTrackClient.loadTrack(track) }
 
     override suspend fun loadFeed(track: Track): Feed<Shelf> = loadFeed(track.artists.first())
 
@@ -392,7 +456,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     override suspend fun loadTracks(radio: Radio): Feed<Track> = deezerRadioClient.loadTracks(radio)
 
-    override suspend fun radio(item: EchoMediaItem, context: EchoMediaItem?): Radio = deezerRadioClient.radio(item, context)
+    override suspend fun radio(item: EchoMediaItem, context: EchoMediaItem?): Radio = session.observe(Stage.RADIO_LOAD) { deezerRadioClient.radio(item, context) }
 
     override suspend fun loadRadio(radio: Radio): Radio  = radio
 
@@ -402,7 +466,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     override suspend fun loadLyrics(lyrics: Lyrics): Lyrics = lyrics
 
-    override suspend fun searchTrackLyrics(clientId: String, track: Track): Feed<Lyrics> = deezerLyricsClient.searchTrackLyrics(track)
+    override suspend fun searchTrackLyrics(clientId: String, track: Track): Feed<Lyrics> = session.observe(Stage.LYRICS_LOAD) { deezerLyricsClient.searchTrackLyrics(track) }
 
     //<============= Album =============>
 
@@ -410,7 +474,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     override suspend fun loadFeed(album: Album): Feed<Shelf> = loadFeed(album.artists.first())
 
-    override suspend fun loadAlbum(album: Album): Album = deezerAlbumClient.loadAlbum(album)
+    override suspend fun loadAlbum(album: Album): Album = session.observe(Stage.ALBUM_LOAD) { deezerAlbumClient.loadAlbum(album) }
 
     override suspend fun loadTracks(album: Album): Feed<Track> = deezerAlbumClient.loadTracks(album)
 
@@ -420,7 +484,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     override suspend fun loadFeed(playlist: Playlist): Feed<Shelf> = deezerPlaylistClient.getShelves(playlist)
 
-    override suspend fun loadPlaylist(playlist: Playlist): Playlist = deezerPlaylistClient.loadPlaylist(playlist)
+    override suspend fun loadPlaylist(playlist: Playlist): Playlist = session.observe(Stage.PLAYLIST_LOAD) { deezerPlaylistClient.loadPlaylist(playlist) }
 
     override suspend fun loadTracks(playlist: Playlist): Feed<Track> = deezerPlaylistClient.loadTracks(playlist)
 
@@ -430,7 +494,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     override suspend fun loadFeed(artist: Artist): Feed<Shelf> = deezerArtistClient.getShelves(artist)
 
-    override suspend fun loadArtist(artist: Artist): Artist = deezerArtistClient.loadArtist(artist)
+    override suspend fun loadArtist(artist: Artist): Artist = session.observe(Stage.ARTIST_LOAD) { deezerArtistClient.loadArtist(artist) }
 
     override suspend fun isFollowing(item: EchoMediaItem): Boolean = deezerArtistClient.isFollowing(item)
 
@@ -524,7 +588,10 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         )
     )
 
-    override suspend fun onLogin(key: String, data: Map<String, String?>): List<User> {
+    override suspend fun onLogin(key: String, data: Map<String, String?>): List<User> =
+        session.observe(Stage.LOGIN) { loginInternal(key, data) }
+
+    private suspend fun loginInternal(key: String, data: Map<String, String?>): List<User> {
         if(data["email"] != null && data["pass"] != null) {
             val email = data["email"]!!
             val password = data["pass"]!!
@@ -605,6 +672,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     suspend fun handleArlExpiration() {
         if (session.credentials.arl.isEmpty() || session.arlExpired) {
             if (session.credentials.email.isEmpty() || session.credentials.pass.isEmpty()) {
+                session.note(Stage.AUTH_REQUIRED, Outcome.ERROR)
                 throw ClientException.LoginRequired()
             } else {
                 api.makeUser()
