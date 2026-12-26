@@ -11,7 +11,7 @@ import javax.net.ssl.SSLException
 /** Per-extension, opt-in and bounded. Only fixed labels and numeric metrics enter the report. */
 internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTime) {
     companion object {
-        const val VERSION = "v1.0.0"
+        const val VERSION = "v1.0.1-dev.1"
         const val LIMIT = 200
     }
     enum class Stage {
@@ -45,6 +45,11 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
     private val counters = linkedMapOf<Pair<Stage, Outcome>, Long>()
     private val statuses = sortedMapOf<Int, Long>()
     private val events = ArrayDeque<String>()
+    private var qualityResolutions = 0L
+    private var qualityFallbacks = 0L
+    private var qualityConflicts = 0L
+    private var qualityUnconfirmed = 0L
+    private val qualityCounts = linkedMapOf<Triple<AudioQuality, AudioQuality, DeezerAudioQuality.Evidence>, Long>()
 
     @Synchronized fun configure(value: Boolean) {
         if (enabled == value) return
@@ -60,6 +65,8 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
         exchanges = 0; additionalExchanges = 0
         apiErrors = 0; operationErrors = 0; authRetries = 0; authRecoveries = 0
         counters.clear(); statuses.clear(); events.clear()
+        qualityResolutions = 0; qualityFallbacks = 0; qualityConflicts = 0; qualityUnconfirmed = 0
+        qualityCounts.clear()
     }
 
     @Synchronized fun begin(stage: Stage, http: Boolean = false): Ticket? {
@@ -154,12 +161,28 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
         begin(stage)?.let { finish(it, outcome) }
     }
 
+    /** Codec evidence is limited to provider declarations and existing HTTP headers. */
+    @Synchronized fun recordQuality(requested: AudioQuality, decision: DeezerAudioQuality.Decision) {
+        if (!enabled) return
+        qualityResolutions++
+        val fallback = DeezerAudioQuality.fallback(requested, decision.format)
+        if (fallback) qualityFallbacks++
+        if (decision.evidence == DeezerAudioQuality.Evidence.CONFLICT) qualityConflicts++
+        if (decision.format == AudioQuality.UNKNOWN) qualityUnconfirmed++
+        val key = Triple(requested, decision.format, decision.evidence)
+        qualityCounts[key] = (qualityCounts[key] ?: 0L) + 1
+        val seconds = ((clock() - start) / 1_000_000_000L).coerceAtLeast(0)
+        if (events.size == LIMIT) events.removeFirst()
+        events.addLast("+${seconds}s [QUALITY] ${requested.name} -> ${decision.format.name} | evidence=${decision.evidence.name}" +
+            if (fallback) " | fallback" else "")
+    }
+
     @Synchronized fun report(signedIn: Boolean, locale: Locale, expired: Boolean = false): String {
         if (!enabled) return ""
         return buildString {
             appendLine("Deezer Diagnostic Report")
             appendLine("Version: $VERSION")
-            appendLine("Diagnostics schema: 1")
+            appendLine("Diagnostics schema: 2")
             appendLine("Session seconds: ${((clock() - start) / 1_000_000_000L).coerceAtLeast(0)}")
             appendLine("Locale: ${Locale(locale.language, locale.country).toLanguageTag()}")
             appendLine("Session: ${if (signedIn) "signed in" else "guest"}")
@@ -177,6 +200,14 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
             appendLine("Empty operation results: $empty")
             appendLine("Active observations: $active")
             appendLine("Peak concurrent observations: $peak")
+            appendLine("Quality resolutions: $qualityResolutions")
+            appendLine("Quality fallbacks: $qualityFallbacks")
+            appendLine("Quality evidence conflicts: $qualityConflicts")
+            appendLine("Unconfirmed formats: $qualityUnconfirmed")
+            appendLine("Quality observations (requested -> reported; not decoder verification):")
+            qualityCounts.forEach { (key, count) ->
+                appendLine("  ${key.first.name} -> ${key.second.name} [${key.third.name}]: $count")
+            }
             appendLine("HTTP statuses:")
             statuses.forEach { (code, count) -> appendLine("  $code: $count") }
             appendLine("Operation counters:")

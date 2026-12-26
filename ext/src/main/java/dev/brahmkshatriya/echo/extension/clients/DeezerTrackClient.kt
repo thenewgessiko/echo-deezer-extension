@@ -5,6 +5,8 @@ import dev.brahmkshatriya.echo.common.models.Streamable.Media.Companion.toMedia
 import dev.brahmkshatriya.echo.common.models.Streamable.Source.Companion.toSource
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.AudioStreamProvider
+import dev.brahmkshatriya.echo.extension.AudioQuality
+import dev.brahmkshatriya.echo.extension.DeezerAudioQuality
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
@@ -34,6 +36,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             val mediaJson =
                 if (quality != "128" && quality != "mp3") api.getMediaUrl(track, quality)
                 else api.getMP3MediaUrl(track, quality == "128")
+            var reportedFormat = DeezerAudioQuality.reportedFormat(mediaJson)
             val mjString = mediaJson.toString()
             if (mjString.contains("License token has no sufficient rights on requested media")) createStreamableForQuality(track, "128")
             val trackJsonData = mediaJson["data"]?.jsonArray?.firstOrNull()?.asObject()
@@ -47,11 +50,13 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                         val resultOj = fallbackObject["results"]?.asObject()!!
                         val fallBackTrack = parser.run { resultOj.toTrack() }
                         val fbMediaJson = api.getMP3MediaUrl(fallBackTrack, true)
+                        reportedFormat = DeezerAudioQuality.reportedFormat(fbMediaJson)
                         val url = extractUrlFromJson(fbMediaJson)!!
                         url to fallBackTrack
                     } else {
                         val fallbackParsed = track.copy(id = fallBackId)
                         val fallbackMediaJson = api.getMediaUrl(fallbackParsed, quality)
+                        reportedFormat = DeezerAudioQuality.reportedFormat(fallbackMediaJson)
                         val url = extractUrlFromJson(fallbackMediaJson)!!
                         url to fallbackParsed
                     }
@@ -62,6 +67,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                     val resultOj = fallbackObject["results"]?.asObject()!!
                     val fallBackTrack = parser.run { resultOj.toTrack() }
                     val fbMediaJson = api.getMP3MediaUrl(fallBackTrack, true)
+                    reportedFormat = DeezerAudioQuality.reportedFormat(fbMediaJson)
                     val url = extractUrlFromJson(fbMediaJson)!!
                     url to fallBackTrack
                 }
@@ -72,25 +78,18 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                 }
             }
 
-            val qualityValue = when (quality) {
-                "flac" -> 9
-                "320" -> 6
-                "128" -> 3
-                else -> 0
-            }
-            val qualityTitle = when (quality) {
-                "flac" -> "FLAC"
-                "320" -> "320kbps"
-                "128" -> "128kbps"
-                else -> "UNKNOWN"
-            }
             val keySourceId = fallbackTrack?.id ?: currentTrackId
 
             Streamable.server(
                 id = finalUrl,
-                quality = qualityValue,
-                title = qualityTitle,
-                extras = mapOf("key" to Utils.createBlowfishKey(keySourceId))
+                quality = reportedFormat.rank,
+                title = DeezerAudioQuality.sourceTitle(
+                    DeezerAudioQuality.decide(reportedFormat, null), deezerExtension.qualityLabelsInItalian()
+                ),
+                extras = mapOf(
+                    "key" to Utils.createBlowfishKey(keySourceId),
+                    DeezerAudioQuality.REPORTED to reportedFormat.name
+                )
             )
         } catch (e: Exception) {
             when (quality) {
@@ -124,67 +123,46 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         return if (resolvedStreamable.quality == 12) {
             resolvedStreamable.id.toSource().toMedia()
         } else {
-            val contentLength = Utils.getContentLength(resolvedStreamable.id, client)
-            Streamable.InputProvider { start, _ ->
-                Pair(
-                    AudioStreamProvider.openStream(resolvedStreamable, client, start),
-                    contentLength - start
-                )
-            }.toSource(id = resolvedStreamable.id).toMedia()
+            // Reuse the existing HEAD response; never fetch extra audio to guess its codec.
+            val content = Utils.getContentInfo(resolvedStreamable.id, client)
+            val reported = AudioQuality.fromStored(resolvedStreamable.extras[DeezerAudioQuality.REPORTED])
+            val requested = AudioQuality.fromStored(streamable.extras[DeezerAudioQuality.REQUESTED])
+            val decision = DeezerAudioQuality.decide(reported, content.mime)
+            deezerExtension.recordQuality(requested, decision)
+            Streamable.Source.Raw(
+                id = resolvedStreamable.id,
+                quality = decision.format.rank,
+                title = DeezerAudioQuality.sourceTitle(decision, deezerExtension.qualityLabelsInItalian()),
+                streamProvider = Streamable.InputProvider { start, _ ->
+                    Pair(
+                        AudioStreamProvider.openStream(resolvedStreamable, client, start),
+                        content.length - start
+                    )
+                }
+            ).toMedia()
         }
     }
-
-    private val qualityOptions = listOf("flac", "320", "128")
 
     suspend fun loadTrack(track: Track): Track {
         deezerExtension.handleArlExpiration()
 
-        if (track.type == Track.Type.Podcast) {
-            return track
-        }
+        if (track.type == Track.Type.Podcast) return track
 
-        val isMp3Misc = track.extras["FILESIZE_MP3_MISC"]?.let { it != "0" } ?: false
-
-        val streamables = if (isMp3Misc) {
-            listOf(
-                Streamable.server(
-                    id = "$placeholderPrefix${track.id}:mp3",
-                    quality = 0,
-                    title = "MP3",
-                    extras = mapOf(
-                        "TRACK_TOKEN" to track.extras["TRACK_TOKEN"].orEmpty(),
-                        "FALLBACK_ID" to track.extras["FALLBACK_ID"].orEmpty()
-                    )
+        val streamables = DeezerAudioQuality.choices(
+            track.extras, deezerExtension.hiResQualityEnabled()
+        ).map { choice ->
+            Streamable.server(
+                id = "$placeholderPrefix${track.id}:${choice.request}",
+                quality = choice.quality.rank,
+                title = DeezerAudioQuality.requestTitle(choice.quality, deezerExtension.qualityLabelsInItalian()),
+                extras = mapOf(
+                    "TRACK_TOKEN" to track.extras["TRACK_TOKEN"].orEmpty(),
+                    "FALLBACK_ID" to track.extras["FALLBACK_ID"].orEmpty(),
+                    DeezerAudioQuality.REQUESTED to choice.quality.name
                 )
             )
-        } else {
-            qualityOptions.map { quality ->
-                val qualityValue = when (quality) {
-                    "flac" -> 9
-                    "320" -> 6
-                    "128" -> 3
-                    else -> 0
-                }
-                val qualityTitle = when (quality) {
-                    "flac" -> "FLAC"
-                    "320" -> "320kbps"
-                    "128" -> "128kbps"
-                    else -> "UNKNOWN"
-                }
-                Streamable.server(
-                    id = "$placeholderPrefix${track.id}:$quality",
-                    quality = qualityValue,
-                    title = qualityTitle,
-                    extras = mapOf(
-                        "TRACK_TOKEN" to track.extras["TRACK_TOKEN"].orEmpty(),
-                        "FALLBACK_ID" to track.extras["FALLBACK_ID"].orEmpty()
-                    )
-                )
-            }
         }
-        return track.copy(
-            streamables = streamables
-        )
+        return track.copy(streamables = streamables)
     }
 
     private val placeholderPrefix = "dzp:"
