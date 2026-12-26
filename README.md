@@ -4,7 +4,14 @@
 
 Deezer provider for [Echo](https://github.com/brahmkshatriya/echo), maintained by **[TheNewGessiko](https://github.com/thenewgessiko)**.
 
-## Stable — v1.0.0
+## Stable — v1.0.1
+
+- Corrected FLAC availability handling and ordered quality fallback: FLAC → MP3 320 kbps → MP3 128 kbps.
+- Preserved both MP3 quality options and genuine FLAC availability based on the existing resolver.
+- Propagated the resolved source quality and label to Echo; unverified format metadata is marked as a request.
+- Added regression tests for fallback order, declared formats and the available quality options.
+
+### Advanced diagnostics
 
 - Opt-in **Developer → Diagnostic Mode (DEV)**, disabled by default.
 - HTTP status codes, latency, HTTP exchanges, retries/redirects, network errors and cancellations.
@@ -27,7 +34,7 @@ Extension updates are provided through this repository.
 
 - `dev`: test preview builds, downloadable EAPK artifacts in Actions.
 - `main`: stable EAPK artifacts are built on push or manual workflow dispatch.
-- Both workflows run JVM diagnostic regression tests before building.
+- Both workflows run JVM diagnostic and audio-quality regression tests before building.
 - Releases are published manually. No workflow creates or deletes GitHub releases.
 
 Requires JDK 17 and Android SDK 36. Run `./gradlew :ext:test :app:assembleDebug` to test and build locally.
