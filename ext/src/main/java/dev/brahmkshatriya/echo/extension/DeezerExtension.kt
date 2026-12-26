@@ -87,15 +87,6 @@ open class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClien
             ?.let(Locale::forLanguageTag)?.takeIf { it.language.isNotBlank() }
 
     protected open fun diagnosticLocale(): Locale = hostDiagnosticLocale() ?: Locale.getDefault()
-    internal fun qualityLabelsInItalian(): Boolean = diagnosticLocale().language == "it"
-
-    internal fun recordQualityAttempt(request: QualityRequest, outcome: DeezerAudioQuality.AttemptOutcome) {
-        if (session.syncDiagnostics()) session.diagnostics.recordQualityAttempt(request, outcome)
-    }
-
-    internal fun recordQualityResult(request: QualityRequest, resolved: QualityRequest, decision: DeezerAudioQuality.Decision) {
-        if (session.syncDiagnostics()) session.diagnostics.recordQualityResult(request, resolved, decision)
-    }
     protected open suspend fun copyDiagnosticReport(report: String): Boolean = false
     protected open suspend fun exportDiagnosticReport(report: String): String? = null
 

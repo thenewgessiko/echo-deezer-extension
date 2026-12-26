@@ -55,19 +55,12 @@ object Utils {
         return cipher.doFinal(chunk)
     }
 
-    internal data class ContentInfo(val length: Long, val mime: String?)
-
-    internal fun getContentInfo(url: String, client: OkHttpClient): ContentInfo {
+    fun getContentLength(url: String, client: OkHttpClient): Long {
         val request = Request.Builder().url(url).head().build()
         client.newCall(request).execute().use { response ->
-            return ContentInfo(
-                response.header("Content-Length")?.toLong() ?: 0L,
-                if (response.isSuccessful) response.header("Content-Type") else null
-            )
+            return response.header("Content-Length")?.toLong() ?: 0L
         }
     }
-
-    fun getContentLength(url: String, client: OkHttpClient): Long = getContentInfo(url, client).length
 
     fun JsonObject.str(key: String): String? =
         runCatching { this[key]?.jsonPrimitive?.content }.getOrNull()

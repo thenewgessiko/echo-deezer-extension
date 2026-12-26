@@ -5,9 +5,6 @@ import dev.brahmkshatriya.echo.common.models.Streamable.Media.Companion.toMedia
 import dev.brahmkshatriya.echo.common.models.Streamable.Source.Companion.toSource
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.AudioStreamProvider
-import dev.brahmkshatriya.echo.extension.AudioQuality
-import dev.brahmkshatriya.echo.extension.DeezerAudioQuality
-import dev.brahmkshatriya.echo.extension.QualityRequest
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
@@ -31,133 +28,110 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         return source.str("url")
     }
 
-    private suspend fun resolveSingleQuality(track: Track, quality: String): Streamable {
-        val currentTrackId = track.id
-        val mediaJson =
-            if (quality != "128" && quality != "mp3") api.getMediaUrl(track, quality)
-            else api.getMP3MediaUrl(track, quality == "128")
-        var reportedFormat = DeezerAudioQuality.reportedFormat(mediaJson)
-        val mjString = mediaJson.toString()
-        // A rejected quality follows the normal lower-quality chain.
-        if (mjString.contains("License token has no sufficient rights on requested media")) {
-            throw IllegalStateException("Requested quality unavailable")
-        }
-        val trackJsonData = mediaJson["data"]?.jsonArray?.firstOrNull()?.asObject()
-        val mediaIsEmpty = trackJsonData?.get("media")?.jsonArray?.isEmpty() == true
+    private suspend fun createStreamableForQuality(track: Track, quality: String): Streamable {
+        return try {
+            val currentTrackId = track.id
+            val mediaJson =
+                if (quality != "128" && quality != "mp3") api.getMediaUrl(track, quality)
+                else api.getMP3MediaUrl(track, quality == "128")
+            val mjString = mediaJson.toString()
+            if (mjString.contains("License token has no sufficient rights on requested media")) createStreamableForQuality(track, "128")
+            val trackJsonData = mediaJson["data"]?.jsonArray?.firstOrNull()?.asObject()
+            val mediaIsEmpty = trackJsonData?.get("media")?.jsonArray?.isEmpty() == true
 
-        val (finalUrl, fallbackTrack) = when {
-            mjString.contains("Track token has no sufficient rights on requested media") || mediaIsEmpty -> {
-                val fallBackId = track.extras["FALLBACK_ID"].orEmpty()
-                if (fallBackId.isBlank()) throw IllegalStateException("No alternate catalog item")
-                if (quality == "128") {
-                    val fallbackObject = api.track(fallBackId)
+            val (finalUrl, fallbackTrack) = when {
+                mjString.contains("Track token has no sufficient rights on requested media") || mediaIsEmpty -> {
+                    val fallBackId = track.extras["FALLBACK_ID"].orEmpty()
+                    if (quality == "128") {
+                        val fallbackObject = api.track(fallBackId)
+                        val resultOj = fallbackObject["results"]?.asObject()!!
+                        val fallBackTrack = parser.run { resultOj.toTrack() }
+                        val fbMediaJson = api.getMP3MediaUrl(fallBackTrack, true)
+                        val url = extractUrlFromJson(fbMediaJson)!!
+                        url to fallBackTrack
+                    } else {
+                        val fallbackParsed = track.copy(id = fallBackId)
+                        val fallbackMediaJson = api.getMediaUrl(fallbackParsed, quality)
+                        val url = extractUrlFromJson(fallbackMediaJson)!!
+                        url to fallbackParsed
+                    }
+                }
+
+                mjString.contains("An error occurred while decoding track token") -> {
+                    val fallbackObject = api.track(currentTrackId)
                     val resultOj = fallbackObject["results"]?.asObject()!!
                     val fallBackTrack = parser.run { resultOj.toTrack() }
                     val fbMediaJson = api.getMP3MediaUrl(fallBackTrack, true)
-                    reportedFormat = DeezerAudioQuality.reportedFormat(fbMediaJson)
                     val url = extractUrlFromJson(fbMediaJson)!!
                     url to fallBackTrack
-                } else {
-                    val fallbackParsed = track.copy(id = fallBackId)
-                    val fallbackMediaJson = api.getMediaUrl(fallbackParsed, quality)
-                    reportedFormat = DeezerAudioQuality.reportedFormat(fallbackMediaJson)
-                    val url = extractUrlFromJson(fallbackMediaJson)!!
-                    url to fallbackParsed
+                }
+
+                else -> {
+                    val url = extractUrlFromJson(mediaJson)!!
+                    url to null
                 }
             }
 
-            mjString.contains("An error occurred while decoding track token") -> {
-                // Do not jump from FLAC directly to 128; the ordered fallback handles it.
-                if (quality != "128" && quality != "mp3") throw IllegalStateException("Requested quality unavailable")
-                val fallbackObject = api.track(currentTrackId)
-                val resultOj = fallbackObject["results"]?.asObject()!!
-                val fallBackTrack = parser.run { resultOj.toTrack() }
-                val fbMediaJson = api.getMP3MediaUrl(fallBackTrack, true)
-                reportedFormat = DeezerAudioQuality.reportedFormat(fbMediaJson)
-                val url = extractUrlFromJson(fbMediaJson)!!
-                url to fallBackTrack
+            val qualityValue = when (quality) {
+                "flac" -> 9
+                "320" -> 6
+                "128" -> 3
+                else -> 0
             }
-
-            else -> {
-                val url = extractUrlFromJson(mediaJson)!!
-                url to null
+            val qualityTitle = when (quality) {
+                "flac" -> "FLAC"
+                "320" -> "320kbps"
+                "128" -> "128kbps"
+                else -> "UNKNOWN"
             }
-        }
+            val keySourceId = fallbackTrack?.id ?: currentTrackId
 
-        val qualityValue = when (quality) {
-            "flac" -> 9
-            "320" -> 6
-            "128" -> 3
-            else -> 0
-        }
-        val qualityTitle = when (quality) {
-            "flac" -> "FLAC"
-            "320" -> "320kbps"
-            "128" -> "128kbps"
-            else -> "UNKNOWN"
-        }
-        val keySourceId = fallbackTrack?.id ?: currentTrackId
-
-        return Streamable.server(
-            id = finalUrl,
-            quality = qualityValue,
-            title = qualityTitle,
-            extras = mapOf(
-                "key" to Utils.createBlowfishKey(keySourceId),
-                DeezerAudioQuality.REPORTED to reportedFormat.name
+            Streamable.server(
+                id = finalUrl,
+                quality = qualityValue,
+                title = qualityTitle,
+                extras = mapOf("key" to Utils.createBlowfishKey(keySourceId))
             )
-        )
+        } catch (e: Exception) {
+            when (quality) {
+                "flac" -> createStreamableForQuality(track, "320")
+                "320" -> createStreamableForQuality(track, "128")
+                "128" -> throw Exception("Song not available")
+                else -> throw Exception("Song not available")
+            }
+        }
     }
-
-    private data class ResolvedSource(val streamable: Streamable, val length: Long)
 
     suspend fun loadStreamableMedia(streamable: Streamable): Streamable.Media {
         deezerExtension.handleArlExpiration()
-        if (!streamable.id.startsWith(placeholderPrefix)) {
-            // Stable behavior for direct sources and podcasts.
-            if (streamable.quality == 12) return streamable.id.toSource().toMedia()
-            val length = Utils.getContentLength(streamable.id, client)
-            return Streamable.InputProvider { start, _ ->
-                Pair(AudioStreamProvider.openStream(streamable, client, start), length - start)
-            }.toSource(id = streamable.id).toMedia()
+        val resolvedStreamable = if (streamable.id.startsWith(placeholderPrefix)) {
+            val info = streamable.id.removePrefix(placeholderPrefix).split(":")
+            val trackId = info[0]
+            val quality = info.getOrNull(1) ?: "128"
+            val newTrack = Track(
+                id = trackId,
+                title = quality,
+                extras = mapOf(
+                    "TRACK_TOKEN" to streamable.extras["TRACK_TOKEN"].orEmpty(),
+                    "FALLBACK_ID" to streamable.extras["FALLBACK_ID"].orEmpty()
+                )
+            )
+            createStreamableForQuality(newTrack, quality)
+        } else {
+            streamable
         }
 
-        val info = streamable.id.removePrefix(placeholderPrefix).split(":")
-        val request = QualityRequest.fromKey(info.getOrNull(1) ?: "128")
-        val track = Track(
-            id = info[0],
-            title = request.key,
-            extras = mapOf(
-                "TRACK_TOKEN" to streamable.extras["TRACK_TOKEN"].orEmpty(),
-                "FALLBACK_ID" to streamable.extras["FALLBACK_ID"].orEmpty()
-            )
-        )
-        val selection = DeezerAudioQuality.select(
-            initial = request,
-            resolve = { attempt ->
-                val resolved = resolveSingleQuality(track, attempt.key)
-                // Use the existing HEAD step for the selected candidate, not an audio probe.
-                val content = Utils.getContentInfo(resolved.id, client)
-                val reported = AudioQuality.fromStored(resolved.extras[DeezerAudioQuality.REPORTED])
-                DeezerAudioQuality.Candidate(
-                    ResolvedSource(resolved, content.length),
-                    DeezerAudioQuality.decide(reported, content.mime)
+        return if (resolvedStreamable.quality == 12) {
+            resolvedStreamable.id.toSource().toMedia()
+        } else {
+            val contentLength = Utils.getContentLength(resolvedStreamable.id, client)
+            Streamable.InputProvider { start, _ ->
+                Pair(
+                    AudioStreamProvider.openStream(resolvedStreamable, client, start),
+                    contentLength - start
                 )
-            },
-            observe = deezerExtension::recordQualityAttempt
-        )
-        val (resolved, length) = selection.candidate.value
-        val decision = selection.candidate.decision
-        deezerExtension.recordQualityResult(request, selection.attempt, decision)
-
-        return Streamable.Source.Raw(
-            id = resolved.id,
-            quality = decision.format.rank,
-            title = DeezerAudioQuality.sourceTitle(decision, deezerExtension.qualityLabelsInItalian()),
-            streamProvider = Streamable.InputProvider { start, _ ->
-                Pair(AudioStreamProvider.openStream(resolved, client, start), length - start)
-            }
-        ).toMedia()
+            }.toSource(id = resolvedStreamable.id).toMedia()
+        }
     }
 
     private val qualityOptions = listOf("flac", "320", "128")
@@ -192,7 +166,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                     else -> 0
                 }
                 val qualityTitle = when (quality) {
-                    "flac" -> "FLAC (Auto)"
+                    "flac" -> "FLAC"
                     "320" -> "320kbps"
                     "128" -> "128kbps"
                     else -> "UNKNOWN"
