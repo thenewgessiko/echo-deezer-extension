@@ -242,7 +242,6 @@ class DeezerParser(private val session: DeezerSession) {
                 put("FALLBACK_ID", data["FALLBACK"]?.asObject()?.str("SNG_ID").orEmpty())
                 put("TRACK_TOKEN", data.str("TRACK_TOKEN").orEmpty())
                 put("FILESIZE_MP3_MISC", data.str("FILESIZE_MP3_MISC") ?: "0")
-                putAll(DeezerAudioQuality.metadataSizes(data))
                 put("TYPE", "cover")
             }
         )

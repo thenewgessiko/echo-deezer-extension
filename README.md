@@ -4,15 +4,14 @@
 
 Deezer provider for [Echo](https://github.com/brahmkshatriya/echo), maintained by **[TheNewGessiko](https://github.com/thenewgessiko)**.
 
-## Development — v1.0.1-dev.3
+## Development — v1.0.1-dev.4
 
-- Preserve the original v1.0.0 MP3 128/320 quality options, titles and selection behavior.
-- Treat missing, invalid and explicit zero FLAC size metadata separately.
-- If a listing does not establish FLAC availability, consult the existing account track-detail metadata once; cache up to 128 short-lived results.
-- Show a FLAC preference only with positive same-track catalog or detail metadata evidence; do not treat absent metadata as proof of absence.
-- For existing FLAC playback requests, distinguish requested quality from the resolved source format using existing API/HTTP evidence.
-- Log catalog/detail FLAC availability, lookups, cache hits, failures and format fallbacks. Decoder output remains authoritative.
-- No extra stream resolution requests or audio probing.
+- Rebuilt from v1.0.0 stable: no file-size filters, extra catalog lookups or quality availability cache.
+- Restore FLAC, 320 kbps and 128 kbps options with the original podcast and miscellaneous MP3 handling.
+- FLAC (Auto) uses the existing quality request path with ordered fallback: FLAC → MP3 320 → MP3 128.
+- Accept an already resolved 320/128 fallback without redundant resolution; never assume FLAC from missing metadata.
+- Show a separate, evidence-labelled source format and record quality attempts/fallbacks in the diagnostic report.
+- The player decoder remains the final authority for the actual codec and bitrate.
 
 ## Stable — v1.0.0
 

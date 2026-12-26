@@ -1,11 +1,11 @@
 package dev.brahmkshatriya.echo.extension
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
 
-/** Format metadata only: no URL inspection, network probing or audio processing. */
 internal enum class AudioQuality(val rank: Int, val label: String, val family: String) {
     UNKNOWN(0, "Audio", "unknown"),
     MPEG(1, "MPEG", "mpeg"),
@@ -35,87 +35,32 @@ internal enum class AudioQuality(val rank: Int, val label: String, val family: S
     }
 }
 
+internal enum class QualityRequest(val key: String, val wanted: AudioQuality) {
+    FLAC("flac", AudioQuality.FLAC),
+    MP3_320("320", AudioQuality.MP3_320),
+    MP3_128("128", AudioQuality.MP3_128),
+    MISC("mp3", AudioQuality.MPEG);
+
+    fun next(): QualityRequest? = when (this) {
+        FLAC -> MP3_320
+        MP3_320 -> MP3_128
+        MP3_128, MISC -> null
+    }
+
+    companion object {
+        fun fromKey(key: String) = entries.firstOrNull { it.key == key } ?: MP3_128
+    }
+}
+
+/** Inspect only metadata already returned by playback resolution. No catalog filtering. */
 internal object DeezerAudioQuality {
-    const val REQUESTED = "deezer_requested_format"
     const val REPORTED = "deezer_reported_format"
-    val sizeKeys = listOf("FILESIZE_FLAC", "FILESIZE_FLAC_24")
     enum class Evidence { PROVIDER, HTTP, PROVIDER_AND_HTTP, CONFLICT, UNKNOWN }
     data class Decision(val format: AudioQuality, val evidence: Evidence)
+    data class Candidate<T>(val value: T, val decision: Decision)
+    data class Selection<T>(val candidate: Candidate<T>, val attempt: QualityRequest)
+    enum class AttemptOutcome { RESOLVED, UNAVAILABLE, LOWER_FORMAT }
 
-    enum class Availability { AVAILABLE, UNAVAILABLE, UNKNOWN }
-    data class FlacAvailability(val status: Availability, val quality: AudioQuality? = null)
-
-    private fun size(extras: Map<String, String>, key: String): Long? =
-        extras[key]?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
-
-    /**
-     * Missing or invalid sizes are UNKNOWN, never evidence of unavailability.
-     * Positive size is catalog evidence only, not proof of playback rights or decoder format.
-     */
-    fun flacAvailability(extras: Map<String, String>, hiResEnabled: Boolean): FlacAvailability {
-        val standard = size(extras, "FILESIZE_FLAC")
-        val hiRes = size(extras, "FILESIZE_FLAC_24")
-        return when {
-            hiResEnabled && hiRes != null && hiRes > 0L ->
-                FlacAvailability(Availability.AVAILABLE, AudioQuality.FLAC_HI_RES)
-            standard != null && standard > 0L ->
-                FlacAvailability(Availability.AVAILABLE, AudioQuality.FLAC)
-            standard == 0L && (!hiResEnabled || hiRes == 0L) ->
-                FlacAvailability(Availability.UNAVAILABLE)
-            else -> FlacAvailability(Availability.UNKNOWN)
-        }
-    }
-
-    fun flacChoice(extras: Map<String, String>, hiResEnabled: Boolean): AudioQuality? =
-        flacAvailability(extras, hiResEnabled).quality
-
-    /** Extract only size fields from the track's own metadata, not fallback-track metadata. */
-    fun metadataSizes(data: JsonObject): Map<String, String> = buildMap {
-        sizeKeys.forEach { key ->
-            val value = (data[key] as? JsonPrimitive)?.content?.trim()?.toLongOrNull()
-            if (value != null && value >= 0L) put(key, value.toString())
-        }
-    }
-
-    /**
-     * The account's existing pageTrack response may contain a DATA/data wrapper.
-     * Match the requested track ID and do not traverse unrelated recommendation/fallback objects.
-     */
-    fun detailSizes(response: JsonObject, trackId: String): Map<String, String> {
-        if (trackId.isBlank()) return emptyMap()
-        fun inspect(node: JsonObject, depth: Int): Map<String, String> {
-            if (depth > 4) return emptyMap()
-            val id = (node["SNG_ID"] as? JsonPrimitive)?.content
-            if (id == trackId) {
-                val sizes = metadataSizes(node)
-                if (sizes.isNotEmpty()) return sizes
-            }
-            for (key in listOf("results", "DATA", "data", "SONG", "TRACK")) {
-                when (val child = node[key]) {
-                    is JsonObject -> {
-                        val sizes = inspect(child, depth + 1)
-                        if (sizes.isNotEmpty()) return sizes
-                    }
-                    is JsonArray -> {
-                        for (item in child) {
-                            if (item !is JsonObject) continue
-                            val sizes = inspect(item, depth + 1)
-                            if (sizes.isNotEmpty()) return sizes
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-            return emptyMap()
-        }
-        return inspect(response, 0)
-    }
-
-    /** MP3 options and their order are identical to the v1.0.0 stable. */
-    fun standardChoices(flac: AudioQuality?): List<String> =
-        if (flac != null) listOf("flac", "320", "128") else listOf("320", "128")
-
-    /** Inspect precisely the media object that the existing resolver already selects. */
     fun reportedFormat(json: JsonObject): AudioQuality {
         val data = (json["data"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return AudioQuality.UNKNOWN
         val media = (data["media"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return AudioQuality.UNKNOWN
@@ -133,20 +78,65 @@ internal object DeezerAudioQuality {
         }
     }
 
-    /** Count a known downgrade, never infer a downgrade from missing evidence alone. */
-    fun fallback(requested: AudioQuality, result: AudioQuality): Boolean {
-        if (requested == AudioQuality.UNKNOWN || result == AudioQuality.UNKNOWN) return false
-        if (requested.family == "flac" && result.family == "mpeg") return true
-        if (requested == AudioQuality.FLAC_HI_RES && result == AudioQuality.FLAC) return true
-        return requested == AudioQuality.MP3_320 && result == AudioQuality.MP3_128
+    /**
+     * Resolve formats along the existing stable preference chain, never try a higher request
+     * after a lower preference or add a new acquisition mechanism.
+     * If FLAC already returns 320, use that result. If it returns 128 or generic MPEG,
+     * retain that usable result while trying the existing 320 option.
+     * Unknown evidence is not a failure (FLAC must not disappear merely because metadata is missing).
+     */
+    suspend fun <T> select(
+        initial: QualityRequest,
+        resolve: suspend (QualityRequest) -> Candidate<T>,
+        observe: (QualityRequest, AttemptOutcome) -> Unit = { _, _ -> }
+    ): Selection<T> {
+        var request: QualityRequest? = initial
+        var retained: Selection<T>? = null
+        var lastFailure: Exception? = null
+        while (request != null) {
+            val current = request
+            retained?.let { available ->
+                if (current == QualityRequest.MP3_128 &&
+                    available.candidate.decision.format == AudioQuality.MP3_128) return available
+            }
+            val candidate = try {
+                resolve(current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+                observe(current, AttemptOutcome.UNAVAILABLE)
+                request = current.next()
+                continue
+            }
+            val selection = Selection(candidate, current)
+            val actual = candidate.decision.format
+            if (current == QualityRequest.FLAC &&
+                (actual == AudioQuality.MP3_128 || actual == AudioQuality.MPEG)) {
+                observe(current, AttemptOutcome.LOWER_FORMAT)
+                retained = selection
+                request = current.next()
+                continue
+            }
+            // An explicit MP3 320 result from a FLAC request is already the desired first fallback.
+            // Likewise a 128 result from a 320 request is already the second fallback.
+            val lower = (current == QualityRequest.FLAC && actual == AudioQuality.MP3_320) ||
+                (current == QualityRequest.MP3_320 && actual == AudioQuality.MP3_128)
+            observe(current, if (lower) AttemptOutcome.LOWER_FORMAT else AttemptOutcome.RESOLVED)
+            return selection
+        }
+        // Do not discard an already resolved lower-quality source if the other choices failed.
+        return retained ?: throw IllegalStateException("Song not available", lastFailure)
     }
 
-    fun requestTitle(quality: AudioQuality, italian: Boolean): String =
-        "${quality.label} (${if (italian) "richiesta" else "request"})"
+    fun isFallback(requested: QualityRequest, resolved: QualityRequest, actual: AudioQuality): Boolean =
+        requested != resolved || (requested == QualityRequest.FLAC && actual.family == "mpeg") ||
+            (requested == QualityRequest.MP3_320 && actual == AudioQuality.MP3_128)
 
     fun sourceTitle(decision: Decision, italian: Boolean): String {
         if (decision.format == AudioQuality.UNKNOWN)
             return if (italian) "Formato non confermato" else "Unconfirmed format"
+        // A provider or HTTP declaration is not a decoder measurement.
         val evidence = when (decision.evidence) {
             Evidence.CONFLICT -> if (italian) "HTTP, formato discordante" else "HTTP, format mismatch"
             Evidence.HTTP -> "HTTP"
@@ -154,7 +144,6 @@ internal object DeezerAudioQuality {
             Evidence.PROVIDER -> "API"
             Evidence.UNKNOWN -> if (italian) "non confermato" else "unconfirmed"
         }
-        // Bitrate and bit depth are provider declarations, not decoder measurements.
         return "${decision.format.label} ($evidence)"
     }
 }

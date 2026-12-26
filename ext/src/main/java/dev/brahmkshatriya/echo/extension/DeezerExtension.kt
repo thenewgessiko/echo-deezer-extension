@@ -88,32 +88,13 @@ open class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClien
 
     protected open fun diagnosticLocale(): Locale = hostDiagnosticLocale() ?: Locale.getDefault()
     internal fun qualityLabelsInItalian(): Boolean = diagnosticLocale().language == "it"
-    internal fun hiResQualityEnabled(): Boolean = session.settings?.getBoolean("flac_24") == true
 
-    internal fun recordQuality(requested: AudioQuality, decision: DeezerAudioQuality.Decision) {
-        if (session.syncDiagnostics()) session.diagnostics.recordQuality(requested, decision)
+    internal fun recordQualityAttempt(request: QualityRequest, outcome: DeezerAudioQuality.AttemptOutcome) {
+        if (session.syncDiagnostics()) session.diagnostics.recordQualityAttempt(request, outcome)
     }
 
-    internal fun recordFlacAvailability(
-        availability: DeezerAudioQuality.Availability, detail: Boolean
-    ) {
-        val stage = when (availability) {
-            DeezerAudioQuality.Availability.AVAILABLE ->
-                if (detail) Stage.FLAC_DETAIL_AVAILABLE else Stage.FLAC_CATALOG_AVAILABLE
-            DeezerAudioQuality.Availability.UNAVAILABLE ->
-                if (detail) Stage.FLAC_DETAIL_UNAVAILABLE else Stage.FLAC_CATALOG_UNAVAILABLE
-            DeezerAudioQuality.Availability.UNKNOWN ->
-                if (detail) Stage.FLAC_DETAIL_UNKNOWN else Stage.FLAC_CATALOG_UNKNOWN
-        }
-        session.note(stage)
-    }
-
-    internal fun recordFlacDetailLookup(cacheHit: Boolean = false, failed: Boolean = false) {
-        when {
-            failed -> session.note(Stage.FLAC_DETAIL_ERROR, Outcome.ERROR)
-            cacheHit -> session.note(Stage.FLAC_DETAIL_CACHE_HIT)
-            else -> session.note(Stage.FLAC_DETAIL_LOOKUP)
-        }
+    internal fun recordQualityResult(request: QualityRequest, resolved: QualityRequest, decision: DeezerAudioQuality.Decision) {
+        if (session.syncDiagnostics()) session.diagnostics.recordQualityResult(request, resolved, decision)
     }
     protected open suspend fun copyDiagnosticReport(report: String): Boolean = false
     protected open suspend fun exportDiagnosticReport(report: String): String? = null
