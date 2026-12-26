@@ -4,13 +4,13 @@
 
 Deezer provider for [Echo](https://github.com/brahmkshatriya/echo), maintained by **[TheNewGessiko](https://github.com/thenewgessiko)**.
 
-## Development — v1.0.1-dev.1
+## Development — v1.0.1-dev.2
 
-- Hide lossless and 320 kbps choices when the catalog does not declare their file sizes.
-- Distinguish requested quality from the resolved source format; expose only whitelisted provider/HTTP evidence.
-- Mark unknown formats and conflicting evidence instead of assuming FLAC. The decoder remains authoritative.
-- Report requested formats, known downgrades and evidence conflicts in Diagnostics (schema 2).
-- No additional requests to probe audio formats.
+- Based on v1.0.0 stable, with the original MP3 128/320 quality options, titles and selection behavior preserved.
+- Only FLAC/Hi-Res is filtered according to available catalog format metadata.
+- For FLAC requests, distinguish requested quality from the resolved source format using existing API/HTTP evidence.
+- Record FLAC quality fallbacks, conflicts and unconfirmed formats in Diagnostic schema 2.
+- The player decoder remains authoritative; no extra network requests are made for quality probing.
 
 ## Stable — v1.0.0
 

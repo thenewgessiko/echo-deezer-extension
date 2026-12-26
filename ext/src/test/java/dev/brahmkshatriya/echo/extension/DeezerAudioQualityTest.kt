@@ -7,40 +7,32 @@ import org.junit.Test
 import java.util.Locale
 
 class DeezerAudioQualityTest {
-    @Test fun excludesUnavailableHighQualityAndPreservesKnownMp3() {
-        val choices = DeezerAudioQuality.choices(
-            mapOf("FILESIZE_FLAC" to "0", "FILESIZE_FLAC_24" to "-1",
-                "FILESIZE_MP3_320" to "10000000", "FILESIZE_MP3_128" to "5000000"),
-            hiResEnabled = true
-        )
-        assertEquals(listOf(AudioQuality.MP3_320, AudioQuality.MP3_128), choices.map { it.quality })
-        assertTrue(choices.none { it.request == "flac" })
+    @Test fun missingFlacMetadataNeverHidesEitherMp3Choice() {
+        for (extras in listOf(
+            emptyMap(),
+            mapOf("FILESIZE_FLAC" to "0", "FILESIZE_FLAC_24" to "-1"),
+            mapOf("FILESIZE_FLAC" to "invalid", "FILESIZE_MP3_320" to "0"),
+            mapOf("FILESIZE_MP3_128" to "1", "FILESIZE_MP3_320" to "0")
+        )) {
+            val flac = DeezerAudioQuality.flacChoice(extras, true)
+            assertNull(flac)
+            assertEquals(listOf("320", "128"), DeezerAudioQuality.standardChoices(flac))
+        }
     }
 
-    @Test fun missingOrMalformedSizesUseNeutralAudioInsteadOfFakeFlac() {
-        val choice = DeezerAudioQuality.choices(
-            mapOf("FILESIZE_FLAC" to "unknown", "FILESIZE_MP3_320" to "0"), false
-        ).single()
-        assertEquals(AudioQuality.UNKNOWN, choice.quality)
-        assertEquals("Audio (auto)", DeezerAudioQuality.requestTitle(choice.quality, true))
-        assertEquals("128", choice.request)
-    }
-
-    @Test fun hiresIsConditionalAndDoesNotInventTwoSeparateRequests() {
-        val extras = mapOf("FILESIZE_FLAC" to "10000000", "FILESIZE_FLAC_24" to "20000000")
-        assertEquals(AudioQuality.FLAC_HI_RES, DeezerAudioQuality.choices(extras, true).single().quality)
-        assertEquals(AudioQuality.FLAC, DeezerAudioQuality.choices(extras, false).single().quality)
-        assertEquals(AudioQuality.UNKNOWN,
-            DeezerAudioQuality.choices(mapOf("FILESIZE_FLAC_24" to "1234"), false).single().quality)
+    @Test fun knownFlacAddsOnlyAFlacChoiceAndPreservesBothMp3Options() {
+        val flac = DeezerAudioQuality.flacChoice(mapOf("FILESIZE_FLAC" to "10000000"), false)
+        assertEquals(AudioQuality.FLAC, flac)
+        assertEquals(listOf("flac", "320", "128"), DeezerAudioQuality.standardChoices(flac))
         assertEquals("FLAC (richiesta)", DeezerAudioQuality.requestTitle(AudioQuality.FLAC, true))
     }
 
-    @Test fun existingMiscChoiceIsPreserved() {
-        val choice = DeezerAudioQuality.choices(
-            mapOf("FILESIZE_MP3_MISC" to "999", "FILESIZE_FLAC" to "999"), true
-        ).single()
-        assertEquals("mp3", choice.request)
-        assertEquals(AudioQuality.MPEG, choice.quality)
+    @Test fun hiresIsConditionalAndDoesNotInventSeparateRequests() {
+        val extras = mapOf("FILESIZE_FLAC" to "10000000", "FILESIZE_FLAC_24" to "20000000")
+        assertEquals(AudioQuality.FLAC_HI_RES, DeezerAudioQuality.flacChoice(extras, true))
+        assertEquals(AudioQuality.FLAC, DeezerAudioQuality.flacChoice(extras, false))
+        assertNull(DeezerAudioQuality.flacChoice(mapOf("FILESIZE_FLAC_24" to "1234"), false))
+        assertEquals(listOf("flac", "320", "128"), DeezerAudioQuality.standardChoices(AudioQuality.FLAC_HI_RES))
     }
 
     @Test fun onlySelectedMediaFormatIsUsedAndUnknownIsNotAssumed() {

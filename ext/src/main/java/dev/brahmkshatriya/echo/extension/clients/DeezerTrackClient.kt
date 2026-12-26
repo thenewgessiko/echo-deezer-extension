@@ -78,14 +78,24 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                 }
             }
 
+            val qualityValue = when (quality) {
+                "flac" -> 9
+                "320" -> 6
+                "128" -> 3
+                else -> 0
+            }
+            val qualityTitle = when (quality) {
+                "flac" -> "FLAC"
+                "320" -> "320kbps"
+                "128" -> "128kbps"
+                else -> "UNKNOWN"
+            }
             val keySourceId = fallbackTrack?.id ?: currentTrackId
 
             Streamable.server(
                 id = finalUrl,
-                quality = reportedFormat.rank,
-                title = DeezerAudioQuality.sourceTitle(
-                    DeezerAudioQuality.decide(reportedFormat, null), deezerExtension.qualityLabelsInItalian()
-                ),
+                quality = qualityValue,
+                title = qualityTitle,
                 extras = mapOf(
                     "key" to Utils.createBlowfishKey(keySourceId),
                     DeezerAudioQuality.REPORTED to reportedFormat.name
@@ -123,46 +133,91 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         return if (resolvedStreamable.quality == 12) {
             resolvedStreamable.id.toSource().toMedia()
         } else {
-            // Reuse the existing HEAD response; never fetch extra audio to guess its codec.
-            val content = Utils.getContentInfo(resolvedStreamable.id, client)
-            val reported = AudioQuality.fromStored(resolvedStreamable.extras[DeezerAudioQuality.REPORTED])
             val requested = AudioQuality.fromStored(streamable.extras[DeezerAudioQuality.REQUESTED])
-            val decision = DeezerAudioQuality.decide(reported, content.mime)
-            deezerExtension.recordQuality(requested, decision)
-            Streamable.Source.Raw(
-                id = resolvedStreamable.id,
-                quality = decision.format.rank,
-                title = DeezerAudioQuality.sourceTitle(decision, deezerExtension.qualityLabelsInItalian()),
-                streamProvider = Streamable.InputProvider { start, _ ->
+            val isFlacRequest = streamable.id.startsWith(placeholderPrefix) &&
+                streamable.id.substringAfterLast(':') == "flac"
+            if (isFlacRequest) {
+                val quality = if (requested == AudioQuality.FLAC_HI_RES) requested else AudioQuality.FLAC
+                // Reuse the same HEAD request; use only declared format evidence for the UI.
+                val content = Utils.getContentInfo(resolvedStreamable.id, client)
+                val reported = AudioQuality.fromStored(resolvedStreamable.extras[DeezerAudioQuality.REPORTED])
+                val decision = DeezerAudioQuality.decide(reported, content.mime)
+                deezerExtension.recordQuality(quality, decision)
+                Streamable.Source.Raw(
+                    id = resolvedStreamable.id,
+                    quality = decision.format.rank,
+                    title = DeezerAudioQuality.sourceTitle(decision, deezerExtension.qualityLabelsInItalian()),
+                    streamProvider = Streamable.InputProvider { start, _ ->
+                        Pair(
+                            AudioStreamProvider.openStream(resolvedStreamable, client, start),
+                            content.length - start
+                        )
+                    }
+                ).toMedia()
+            } else {
+                val contentLength = Utils.getContentLength(resolvedStreamable.id, client)
+                Streamable.InputProvider { start, _ ->
                     Pair(
                         AudioStreamProvider.openStream(resolvedStreamable, client, start),
-                        content.length - start
+                        contentLength - start
                     )
-                }
-            ).toMedia()
+                }.toSource(id = resolvedStreamable.id).toMedia()
+            }
         }
     }
 
     suspend fun loadTrack(track: Track): Track {
         deezerExtension.handleArlExpiration()
 
-        if (track.type == Track.Type.Podcast) return track
+        if (track.type == Track.Type.Podcast) {
+            return track
+        }
 
-        val streamables = DeezerAudioQuality.choices(
-            track.extras, deezerExtension.hiResQualityEnabled()
-        ).map { choice ->
-            Streamable.server(
-                id = "$placeholderPrefix${track.id}:${choice.request}",
-                quality = choice.quality.rank,
-                title = DeezerAudioQuality.requestTitle(choice.quality, deezerExtension.qualityLabelsInItalian()),
-                extras = mapOf(
-                    "TRACK_TOKEN" to track.extras["TRACK_TOKEN"].orEmpty(),
-                    "FALLBACK_ID" to track.extras["FALLBACK_ID"].orEmpty(),
-                    DeezerAudioQuality.REQUESTED to choice.quality.name
+        val isMp3Misc = track.extras["FILESIZE_MP3_MISC"]?.let { it != "0" } ?: false
+
+        val streamables = if (isMp3Misc) {
+            listOf(
+                Streamable.server(
+                    id = "$placeholderPrefix${track.id}:mp3",
+                    quality = 0,
+                    title = "MP3",
+                    extras = mapOf(
+                        "TRACK_TOKEN" to track.extras["TRACK_TOKEN"].orEmpty(),
+                        "FALLBACK_ID" to track.extras["FALLBACK_ID"].orEmpty()
+                    )
                 )
             )
+        } else {
+            val flac = DeezerAudioQuality.flacChoice(track.extras, deezerExtension.hiResQualityEnabled())
+            DeezerAudioQuality.standardChoices(flac).map { quality ->
+                val qualityValue = when (quality) {
+                    "flac" -> flac?.rank ?: 9
+                    "320" -> 6
+                    "128" -> 3
+                    else -> 0
+                }
+                val qualityTitle = when (quality) {
+                    "flac" -> DeezerAudioQuality.requestTitle(flac ?: AudioQuality.FLAC,
+                        deezerExtension.qualityLabelsInItalian())
+                    "320" -> "320kbps"
+                    "128" -> "128kbps"
+                    else -> "UNKNOWN"
+                }
+                Streamable.server(
+                    id = "$placeholderPrefix${track.id}:$quality",
+                    quality = qualityValue,
+                    title = qualityTitle,
+                    extras = buildMap {
+                        put("TRACK_TOKEN", track.extras["TRACK_TOKEN"].orEmpty())
+                        put("FALLBACK_ID", track.extras["FALLBACK_ID"].orEmpty())
+                        if (quality == "flac" && flac != null) put(DeezerAudioQuality.REQUESTED, flac.name)
+                    }
+                )
+            }
         }
-        return track.copy(streamables = streamables)
+        return track.copy(
+            streamables = streamables
+        )
     }
 
     private val placeholderPrefix = "dzp:"

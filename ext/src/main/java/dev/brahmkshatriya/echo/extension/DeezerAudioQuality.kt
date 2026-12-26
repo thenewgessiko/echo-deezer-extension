@@ -38,8 +38,7 @@ internal enum class AudioQuality(val rank: Int, val label: String, val family: S
 internal object DeezerAudioQuality {
     const val REQUESTED = "deezer_requested_format"
     const val REPORTED = "deezer_reported_format"
-    val sizeKeys = listOf("FILESIZE_FLAC", "FILESIZE_FLAC_24", "FILESIZE_MP3_320", "FILESIZE_MP3_128")
-    data class Choice(val request: String, val quality: AudioQuality)
+    val sizeKeys = listOf("FILESIZE_FLAC", "FILESIZE_FLAC_24")
     enum class Evidence { PROVIDER, HTTP, PROVIDER_AND_HTTP, CONFLICT, UNKNOWN }
     data class Decision(val format: AudioQuality, val evidence: Evidence)
 
@@ -47,23 +46,19 @@ internal object DeezerAudioQuality {
         (extras[key]?.toLongOrNull() ?: 0L) > 0L
 
     /**
-     * Catalog metadata is a necessary signal, not proof of available playback rights
-     * or of the decoded format. Unknown lossless/high-bitrate choices are hidden.
+     * Only FLAC is filtered. Catalog metadata is a necessary signal, not
+     * proof of playback authorization or of the decoder's actual format.
      */
-    fun choices(extras: Map<String, String>, hiResEnabled: Boolean): List<Choice> {
-        if (hasSize(extras, "FILESIZE_MP3_MISC")) return listOf(Choice("mp3", AudioQuality.MPEG))
-        return buildList {
-            if (hiResEnabled && hasSize(extras, "FILESIZE_FLAC_24")) {
-                add(Choice("flac", AudioQuality.FLAC_HI_RES))
-            } else if (hasSize(extras, "FILESIZE_FLAC")) {
-                add(Choice("flac", AudioQuality.FLAC))
-            }
-            if (hasSize(extras, "FILESIZE_MP3_320")) add(Choice("320", AudioQuality.MP3_320))
-            if (hasSize(extras, "FILESIZE_MP3_128")) add(Choice("128", AudioQuality.MP3_128))
-            // Retain a neutral standard-audio choice when the catalog omits quality metadata.
-            if (isEmpty()) add(Choice("128", AudioQuality.UNKNOWN))
+    fun flacChoice(extras: Map<String, String>, hiResEnabled: Boolean): AudioQuality? =
+        when {
+            hiResEnabled && hasSize(extras, "FILESIZE_FLAC_24") -> AudioQuality.FLAC_HI_RES
+            hasSize(extras, "FILESIZE_FLAC") -> AudioQuality.FLAC
+            else -> null
         }
-    }
+
+    /** MP3 options and their order are identical to the v1.0.0 stable. */
+    fun standardChoices(flac: AudioQuality?): List<String> =
+        if (flac != null) listOf("flac", "320", "128") else listOf("320", "128")
 
     /** Inspect precisely the media object that the existing resolver already selects. */
     fun reportedFormat(json: JsonObject): AudioQuality {
@@ -92,9 +87,7 @@ internal object DeezerAudioQuality {
     }
 
     fun requestTitle(quality: AudioQuality, italian: Boolean): String =
-        if (quality == AudioQuality.UNKNOWN) {
-            "Audio (auto)"
-        } else "${quality.label} (${if (italian) "richiesta" else "request"})"
+        "${quality.label} (${if (italian) "richiesta" else "request"})"
 
     fun sourceTitle(decision: Decision, italian: Boolean): String {
         if (decision.format == AudioQuality.UNKNOWN)

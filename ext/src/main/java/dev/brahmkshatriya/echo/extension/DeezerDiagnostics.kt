@@ -11,7 +11,7 @@ import javax.net.ssl.SSLException
 /** Per-extension, opt-in and bounded. Only fixed labels and numeric metrics enter the report. */
 internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTime) {
     companion object {
-        const val VERSION = "v1.0.1-dev.1"
+        const val VERSION = "v1.0.1-dev.2"
         const val LIMIT = 200
     }
     enum class Stage {
@@ -204,7 +204,7 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
             appendLine("Quality fallbacks: $qualityFallbacks")
             appendLine("Quality evidence conflicts: $qualityConflicts")
             appendLine("Unconfirmed formats: $qualityUnconfirmed")
-            appendLine("Quality observations (requested -> reported; not decoder verification):")
+            appendLine("Quality observations (FLAC requests only; requested -> reported; not decoder verification):")
             qualityCounts.forEach { (key, count) ->
                 appendLine("  ${key.first.name} -> ${key.second.name} [${key.third.name}]: $count")
             }
