@@ -11,7 +11,7 @@ import javax.net.ssl.SSLException
 /** Per-extension, opt-in and bounded. Only fixed labels and numeric metrics enter the report. */
 internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTime) {
     companion object {
-        const val VERSION = "v1.0.1-dev.2"
+        const val VERSION = "v1.0.1-dev.3"
         const val LIMIT = 200
     }
     enum class Stage {
@@ -22,7 +22,10 @@ internal class DeezerDiagnostics(private val clock: () -> Long = System::nanoTim
         PLAYLIST_WRITE, SETTINGS_WRITE, LISTEN_EVENT, LYRICS_AUTH, LYRICS,
         OTHER_HTTP, GATEWAY_RESPONSE, APP_RESPONSE, LYRICS_RESPONSE, JSON_DECODE,
         HOME_LOAD, LIBRARY_LOAD, SEARCH_LOAD, TRACK_LOAD, STREAM_RESOLVE,
-        ALBUM_LOAD, ARTIST_LOAD, PLAYLIST_LOAD, RADIO_LOAD, LYRICS_LOAD, LOGIN
+        ALBUM_LOAD, ARTIST_LOAD, PLAYLIST_LOAD, RADIO_LOAD, LYRICS_LOAD, LOGIN,
+        FLAC_CATALOG_AVAILABLE, FLAC_CATALOG_UNAVAILABLE, FLAC_CATALOG_UNKNOWN,
+        FLAC_DETAIL_LOOKUP, FLAC_DETAIL_ERROR, FLAC_DETAIL_AVAILABLE,
+        FLAC_DETAIL_UNAVAILABLE, FLAC_DETAIL_UNKNOWN, FLAC_DETAIL_CACHE_HIT
     }
     enum class Outcome { OK, EMPTY, HTTP_ERROR, API_ERROR, IO, TIMEOUT, DNS, TLS, CANCELLED, ERROR }
     data class Ticket(val generation: Long, val stage: Stage, val start: Long, val http: Boolean)

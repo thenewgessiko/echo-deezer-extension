@@ -13,6 +13,7 @@ import dev.brahmkshatriya.echo.extension.DeezerParser
 import dev.brahmkshatriya.echo.extension.Utils
 import dev.brahmkshatriya.echo.extension.Utils.asObject
 import dev.brahmkshatriya.echo.extension.Utils.str
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import okhttp3.OkHttpClient
@@ -166,6 +167,61 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         }
     }
 
+    private data class DetailEntry(val sizes: Map<String, String>, val time: Long)
+    private val detailCache = LinkedHashMap<String, DetailEntry>(128, 0.75f, true)
+    private val detailCacheLock = Any()
+
+    // Cache only catalog format metadata, never a playback URL, token or audio payload.
+    private fun cachedDetail(id: String): Map<String, String>? = synchronized(detailCacheLock) {
+        val entry = detailCache[id] ?: return@synchronized null
+        val ttl = if (entry.sizes.isEmpty()) 15_000_000_000L else 180_000_000_000L
+        if (System.nanoTime() - entry.time < ttl) entry.sizes else {
+            detailCache.remove(id)
+            null
+        }
+    }
+
+    private fun rememberDetail(id: String, sizes: Map<String, String>) = synchronized(detailCacheLock) {
+        detailCache[id] = DetailEntry(sizes, System.nanoTime())
+        while (detailCache.size > 128) {
+            val iterator = detailCache.entries.iterator()
+            if (iterator.hasNext()) { iterator.next(); iterator.remove() }
+        }
+    }
+
+    private suspend fun confirmedFlac(track: Track): AudioQuality? {
+        val hiRes = deezerExtension.hiResQualityEnabled()
+        val catalog = DeezerAudioQuality.flacAvailability(track.extras, hiRes)
+        deezerExtension.recordFlacAvailability(catalog.status, detail = false)
+        val catalogQuality = catalog.quality
+        if (catalogQuality != null) return catalogQuality
+        if (track.id.isBlank()) return null
+
+        // Listing/shelf metadata can omit FLAC sizes or use zero placeholders.
+        // Query the existing account metadata endpoint once, only when needed.
+        // No media URL resolution or audio probing is performed here.
+        val cached = cachedDetail(track.id)
+        val sizes = if (cached != null) {
+            deezerExtension.recordFlacDetailLookup(cacheHit = true)
+            cached
+        } else {
+            deezerExtension.recordFlacDetailLookup()
+            try {
+                DeezerAudioQuality.detailSizes(api.track(track.id), track.id).also {
+                    rememberDetail(track.id, it)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                deezerExtension.recordFlacDetailLookup(failed = true)
+                emptyMap()
+            }
+        }
+        val detail = DeezerAudioQuality.flacAvailability(sizes, hiRes)
+        deezerExtension.recordFlacAvailability(detail.status, detail = true)
+        return detail.quality
+    }
+
     suspend fun loadTrack(track: Track): Track {
         deezerExtension.handleArlExpiration()
 
@@ -188,7 +244,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                 )
             )
         } else {
-            val flac = DeezerAudioQuality.flacChoice(track.extras, deezerExtension.hiResQualityEnabled())
+            val flac = confirmedFlac(track)
             DeezerAudioQuality.standardChoices(flac).map { quality ->
                 val qualityValue = when (quality) {
                     "flac" -> flac?.rank ?: 9

@@ -93,6 +93,28 @@ open class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClien
     internal fun recordQuality(requested: AudioQuality, decision: DeezerAudioQuality.Decision) {
         if (session.syncDiagnostics()) session.diagnostics.recordQuality(requested, decision)
     }
+
+    internal fun recordFlacAvailability(
+        availability: DeezerAudioQuality.Availability, detail: Boolean
+    ) {
+        val stage = when (availability) {
+            DeezerAudioQuality.Availability.AVAILABLE ->
+                if (detail) Stage.FLAC_DETAIL_AVAILABLE else Stage.FLAC_CATALOG_AVAILABLE
+            DeezerAudioQuality.Availability.UNAVAILABLE ->
+                if (detail) Stage.FLAC_DETAIL_UNAVAILABLE else Stage.FLAC_CATALOG_UNAVAILABLE
+            DeezerAudioQuality.Availability.UNKNOWN ->
+                if (detail) Stage.FLAC_DETAIL_UNKNOWN else Stage.FLAC_CATALOG_UNKNOWN
+        }
+        session.note(stage)
+    }
+
+    internal fun recordFlacDetailLookup(cacheHit: Boolean = false, failed: Boolean = false) {
+        when {
+            failed -> session.note(Stage.FLAC_DETAIL_ERROR, Outcome.ERROR)
+            cacheHit -> session.note(Stage.FLAC_DETAIL_CACHE_HIT)
+            else -> session.note(Stage.FLAC_DETAIL_LOOKUP)
+        }
+    }
     protected open suspend fun copyDiagnosticReport(report: String): Boolean = false
     protected open suspend fun exportDiagnosticReport(report: String): String? = null
 

@@ -42,19 +42,74 @@ internal object DeezerAudioQuality {
     enum class Evidence { PROVIDER, HTTP, PROVIDER_AND_HTTP, CONFLICT, UNKNOWN }
     data class Decision(val format: AudioQuality, val evidence: Evidence)
 
-    private fun hasSize(extras: Map<String, String>, key: String) =
-        (extras[key]?.toLongOrNull() ?: 0L) > 0L
+    enum class Availability { AVAILABLE, UNAVAILABLE, UNKNOWN }
+    data class FlacAvailability(val status: Availability, val quality: AudioQuality? = null)
+
+    private fun size(extras: Map<String, String>, key: String): Long? =
+        extras[key]?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
 
     /**
-     * Only FLAC is filtered. Catalog metadata is a necessary signal, not
-     * proof of playback authorization or of the decoder's actual format.
+     * Missing or invalid sizes are UNKNOWN, never evidence of unavailability.
+     * Positive size is catalog evidence only, not proof of playback rights or decoder format.
      */
-    fun flacChoice(extras: Map<String, String>, hiResEnabled: Boolean): AudioQuality? =
-        when {
-            hiResEnabled && hasSize(extras, "FILESIZE_FLAC_24") -> AudioQuality.FLAC_HI_RES
-            hasSize(extras, "FILESIZE_FLAC") -> AudioQuality.FLAC
-            else -> null
+    fun flacAvailability(extras: Map<String, String>, hiResEnabled: Boolean): FlacAvailability {
+        val standard = size(extras, "FILESIZE_FLAC")
+        val hiRes = size(extras, "FILESIZE_FLAC_24")
+        return when {
+            hiResEnabled && hiRes != null && hiRes > 0L ->
+                FlacAvailability(Availability.AVAILABLE, AudioQuality.FLAC_HI_RES)
+            standard != null && standard > 0L ->
+                FlacAvailability(Availability.AVAILABLE, AudioQuality.FLAC)
+            standard == 0L && (!hiResEnabled || hiRes == 0L) ->
+                FlacAvailability(Availability.UNAVAILABLE)
+            else -> FlacAvailability(Availability.UNKNOWN)
         }
+    }
+
+    fun flacChoice(extras: Map<String, String>, hiResEnabled: Boolean): AudioQuality? =
+        flacAvailability(extras, hiResEnabled).quality
+
+    /** Extract only size fields from the track's own metadata, not fallback-track metadata. */
+    fun metadataSizes(data: JsonObject): Map<String, String> = buildMap {
+        sizeKeys.forEach { key ->
+            val value = (data[key] as? JsonPrimitive)?.content?.trim()?.toLongOrNull()
+            if (value != null && value >= 0L) put(key, value.toString())
+        }
+    }
+
+    /**
+     * The account's existing pageTrack response may contain a DATA/data wrapper.
+     * Match the requested track ID and do not traverse unrelated recommendation/fallback objects.
+     */
+    fun detailSizes(response: JsonObject, trackId: String): Map<String, String> {
+        if (trackId.isBlank()) return emptyMap()
+        fun inspect(node: JsonObject, depth: Int): Map<String, String> {
+            if (depth > 4) return emptyMap()
+            val id = (node["SNG_ID"] as? JsonPrimitive)?.content
+            if (id == trackId) {
+                val sizes = metadataSizes(node)
+                if (sizes.isNotEmpty()) return sizes
+            }
+            for (key in listOf("results", "DATA", "data", "SONG", "TRACK")) {
+                when (val child = node[key]) {
+                    is JsonObject -> {
+                        val sizes = inspect(child, depth + 1)
+                        if (sizes.isNotEmpty()) return sizes
+                    }
+                    is JsonArray -> {
+                        for (item in child) {
+                            if (item !is JsonObject) continue
+                            val sizes = inspect(item, depth + 1)
+                            if (sizes.isNotEmpty()) return sizes
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            return emptyMap()
+        }
+        return inspect(response, 0)
+    }
 
     /** MP3 options and their order are identical to the v1.0.0 stable. */
     fun standardChoices(flac: AudioQuality?): List<String> =

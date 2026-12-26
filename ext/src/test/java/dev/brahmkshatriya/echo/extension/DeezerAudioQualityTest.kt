@@ -35,6 +35,50 @@ class DeezerAudioQualityTest {
         assertEquals(listOf("flac", "320", "128"), DeezerAudioQuality.standardChoices(AudioQuality.FLAC_HI_RES))
     }
 
+    @Test fun metadataDistinguishesUnknownFromExplicitZero() {
+        val unknown = DeezerAudioQuality.flacAvailability(emptyMap(), false)
+        assertEquals(DeezerAudioQuality.Availability.UNKNOWN, unknown.status)
+        assertEquals(DeezerAudioQuality.Availability.UNKNOWN,
+            DeezerAudioQuality.flacAvailability(mapOf("FILESIZE_FLAC" to "-1"), false).status)
+        assertEquals(DeezerAudioQuality.Availability.UNAVAILABLE,
+            DeezerAudioQuality.flacAvailability(mapOf("FILESIZE_FLAC" to "0"), false).status)
+        assertEquals(DeezerAudioQuality.Availability.UNKNOWN,
+            DeezerAudioQuality.flacAvailability(mapOf("FILESIZE_FLAC" to "0"), true).status)
+        assertEquals(DeezerAudioQuality.Availability.UNAVAILABLE,
+            DeezerAudioQuality.flacAvailability(mapOf("FILESIZE_FLAC" to "0", "FILESIZE_FLAC_24" to "0"), true).status)
+    }
+
+    @Test fun detailedMetadataCanRestoreFlacWithoutChangingMp3() {
+        val response = Json.parseToJsonElement(
+            """{"results":{"DATA":{"SNG_ID":"42","FILESIZE_FLAC":"18000000","FILESIZE_FLAC_24":0}}}"""
+        ).jsonObject
+        val sizes = DeezerAudioQuality.detailSizes(response, "42")
+        assertEquals(mapOf("FILESIZE_FLAC" to "18000000", "FILESIZE_FLAC_24" to "0"), sizes)
+        val confirmed = DeezerAudioQuality.flacAvailability(sizes, true)
+        assertEquals(DeezerAudioQuality.Availability.AVAILABLE, confirmed.status)
+        assertEquals(listOf("flac", "320", "128"), DeezerAudioQuality.standardChoices(confirmed.quality))
+    }
+
+    @Test fun detailMetadataNeverConfirmsDifferentTrackOrFallback() {
+        val response = Json.parseToJsonElement(
+            """{"results":{"DATA":{"SNG_ID":"43","FILESIZE_FLAC":"100","FALLBACK":{"SNG_ID":"42","FILESIZE_FLAC":"500"}}}}"""
+        ).jsonObject
+        assertTrue(DeezerAudioQuality.detailSizes(response, "42").isEmpty())
+        val blank = Json.parseToJsonElement("""{"results":{"DATA":{"FILESIZE_FLAC":"100"}}}""").jsonObject
+        assertTrue(DeezerAudioQuality.detailSizes(blank, "42").isEmpty())
+    }
+
+    @Test fun zeroOrUnknownDetailStillPreservesMp3WithoutFalseFlac() {
+        val response = Json.parseToJsonElement(
+            """{"results":{"DATA":{"SNG_ID":"42","FILESIZE_FLAC":"0","FILESIZE_FLAC_24":"0"}}}"""
+        ).jsonObject
+        val availability = DeezerAudioQuality.flacAvailability(DeezerAudioQuality.detailSizes(response, "42"), true)
+        assertEquals(DeezerAudioQuality.Availability.UNAVAILABLE, availability.status)
+        assertEquals(listOf("320", "128"), DeezerAudioQuality.standardChoices(availability.quality))
+        assertEquals(listOf("320", "128"),
+            DeezerAudioQuality.standardChoices(DeezerAudioQuality.flacAvailability(emptyMap(), true).quality))
+    }
+
     @Test fun onlySelectedMediaFormatIsUsedAndUnknownIsNotAssumed() {
         val response = Json.parseToJsonElement(
             """{"data":[{"media":[{"format":"MP3_128"},{"format":"FLAC_24"}]}]}"""
